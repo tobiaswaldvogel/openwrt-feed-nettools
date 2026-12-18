@@ -1,6 +1,6 @@
 'use strict';
 
-import { access, opendir, readfile, popen } from 'fs';
+import { access, opendir, readfile, readlink, popen } from 'fs';
 import * as math from "math";
 import * as rtnl from 'rtnl';
 import * as uci from 'uci';
@@ -14,6 +14,7 @@ const WPA_PSK_RELOAD = '/etc/init.d/wireless_psk';
 const WPA_PSK_NEW_COMMENT = 'UniFi';
 
 let vap_id = {};      // ssid -> vap id, derived from systemcfg
+let bgscan_off = {};  // wifi-device -> true where the controller disabled bgscan
 
 // Collects the PSKs per SSID from the controller's 'aaa.N.*' (hostapd)
 // settings. With private PSKs enabled (wpa.psk_file.status) only the
@@ -488,6 +489,14 @@ function on_system_cfg(API, cfg, systemcfg) {
 		idx++;
 	}
 
+	// background scan per radio, as on a real UniFi AP
+	bgscan_off = {};
+	for (let key in keys(systemcfg)) {
+		const m = match(key, /^radio\.([0-9]+)\.phyname$/);
+		if (m && systemcfg[`radio.${m[1]}.bgscan.status`] == 'disabled')
+			bgscan_off[systemcfg[key]] = true;
+	}
+
 	sync_wpa_psks(API, cfg, systemcfg);
 	sync_radios(API, cfg, systemcfg);
 	require('unifi.sshkeys').sync(API, cfg, systemcfg);
@@ -899,6 +908,10 @@ function band_to_radio_type(band) {
 /* off-channel visit is 110 TU, enough to hear one beacon, and scanning   */
 /* pauses while the radio carries more than scan_max_load kbit/s.         */
 /*                                                                        */
+/* A radio whose background scan the controller disabled                  */
+/* (radio.N.bgscan.status) is never scanned, nor is an ath10k radio,      */
+/* whose firmware hangs on an off-channel scan of an AP.                  */
+/*                                                                        */
 /*   option scan '0'            disable (default: enabled)                */
 /*   option scan_interval '60'  seconds between two scans                 */
 /*   option scan_max_load '5000'  kbit/s on the radio above which no scan */
@@ -914,6 +927,14 @@ const SCAN_DWELL = 110;
 
 function scan_enabled(cfg) {
 	return !(cfg.scan in [ '0', 'false', 'no', 'off', 'disabled' ]);
+}
+
+// ath10k firmware (seen with 10.1-ct on QCA9880) stops sending beacons
+// during an off-channel scan of an AP (SWBA overrun) and hangs, so its
+// radios are never scanned.
+function scan_unsafe(ifname) {
+	const drv = readlink(`/sys/class/net/${ifname}/device/driver`);
+	return drv != null && match(drv, /\/ath10k_[a-z]+$/) != null;
 }
 
 function channel_to_freq(band, ch) {
@@ -1529,7 +1550,8 @@ function get_wireless_data(API, cfg, all_devices, with_scan) {
 			radio_item.cu_interf = cu.cu_interf;
 		}
 
-		if (with_scan && radio_vap_count && band in [ '2g', '5g' ])
+		if (with_scan && !bgscan_off[radio] && radio_vap_count && band in [ '2g', '5g' ] &&
+		    !scan_unsafe(radio_data.interfaces[0].config.ifname))
 			radio_item.scan_table = scan_radio(API, cfg, radio_data.interfaces[0].config.ifname,
 				band, op_channel, op_noise, caps, radio_bytes);
 
