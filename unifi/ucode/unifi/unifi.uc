@@ -425,7 +425,7 @@ function http_request(ip, port, method, path, headers, body, timeout_ms) {
 	while (true) {
 		let sections = split(response, '\r\n\r\n');
 		if (length(sections) > 1) {
-			let components = match(sections[0], /HTTP\/([^\s]*) ([0-9]{3})([^\r\n]*)\r\n((.|\n)*)/);
+			let components = match(sections[0], /^HTTP\/([0-9.]+) ([0-9]{3})([^\r\n]*)\r\n((.|\n)*)/);
 			if (components) {
 				retval.version     = components[1];
 				retval.status_code = components[2];
