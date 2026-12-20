@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=unifi
 PKG_VERSION:=1.0
-PKG_RELEASE:=2
+PKG_RELEASE:=3
 
 PKG_MAINTAINER:=Tobias Waldvogel <tobias.waldvogel@gmail.com>
 PKG_LICENSE:=GPL-2.0-or-later
@@ -48,6 +48,7 @@ endef
 define Package/unifi/install
 	$(INSTALL_DIR) $(1)/usr/share/ucode/unifi
 	$(INSTALL_DATA) ./ucode/unifi/*.uc $(1)/usr/share/ucode/unifi/
+	$(INSTALL_BIN) ./ucode/unifi/unifi.uc $(1)/usr/share/ucode/unifi/
 
 	$(INSTALL_DIR) $(1)/etc/init.d
 	$(INSTALL_BIN) ./files/unifi.init $(1)/etc/init.d/unifi
