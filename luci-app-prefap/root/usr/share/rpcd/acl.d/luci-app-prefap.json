@@ -1,0 +1,21 @@
+{
+	"luci-app-prefap": {
+		"description": "Grant access to the preferred access point configuration",
+		"read": {
+			"ubus": {
+				"prefap": [
+					"status"
+				]
+			},
+			"uci": [
+				"prefap",
+				"dhcp"
+			]
+		},
+		"write": {
+			"uci": [
+				"prefap"
+			]
+		}
+	}
+}

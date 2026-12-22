@@ -1,0 +1,14 @@
+{
+	"admin/network/prefap": {
+		"title": "Preferred AP",
+		"order": 16,
+		"action": {
+			"type": "view",
+			"path": "prefap"
+		},
+		"depends": {
+			"acl": [ "luci-app-prefap" ],
+			"uci": { "prefap": true }
+		}
+	}
+}
