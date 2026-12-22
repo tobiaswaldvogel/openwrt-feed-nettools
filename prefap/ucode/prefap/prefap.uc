@@ -65,7 +65,11 @@ function log(level, fmt, ...args) {
 	syslog(level, fmt, ...args);
 }
 
+/* int(null) is 0: options that are not set need the default */
 function num(v, dflt) {
+	if (v == null || v == '')
+		return dflt;
+
 	let n = int(v);
 	return (n == null || n != n) ? dflt : n;
 }
