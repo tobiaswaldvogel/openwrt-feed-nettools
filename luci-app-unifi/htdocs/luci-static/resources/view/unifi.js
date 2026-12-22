@@ -153,6 +153,12 @@ return view.extend({
 		o.depends('provider', '');
 		o.modalonly = true;
 
+		o = s.taboption('general', form.Flag, 'prefap', _('"Lock to AP" as preferred AP'),
+			_('Clients locked to an access point in the controller are not locked, but moved back to that access point once it is online, by the prefap service. Needs prefap on all access points involved; see Network → Preferred AP.'));
+		o.depends('provider', 'openwrt');
+		o.depends('provider', '');
+		o.modalonly = true;
+
 		/* device */
 
 		o = s.taboption('device', form.Value, 'hostname', _('Name'),
