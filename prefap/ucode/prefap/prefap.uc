@@ -25,6 +25,14 @@
  * deny entry of type lock2ap for it. The APs pass their deny lists on, and
  * a client denied by all online APs but one prefers that one. Clients of
  * the configuration take precedence.
+ *
+ * While an AP is offline, the controller lifts the locks to it: the other
+ * APs no longer deny its clients, and it may take a while after it is back
+ * until they get the deny entries again. So the locks are remembered: a
+ * lock that disappears while its AP is offline, or before it came back, is
+ * kept, for at most lock_hold seconds after the AP is back. A lock that
+ * disappears while its AP was online all the time was removed in UniFi.
+ * The APs pass their remembered locks on to each other.
  */
 
 import * as socket from 'socket';
@@ -40,6 +48,7 @@ let clients = {};    // mac -> { name, label, ap }, the configuration
 let active = {};     // mac -> { name, label, ap, source }, with the UniFi locks
 let unifi = false;   // use the lock2ap entries of unifi
 let deny = {};       // mac -> true, lock2ap entries of this AP
+let locks = {};      // mac -> { ap, seen }, UniFi locks, remembered
 let hostnames = {};  // mac -> host name of the static DHCP leases
 let rev = 0;
 let me = '';
@@ -106,6 +115,7 @@ function load_config() {
 		ban_time:  num(m.ban_time, 60),
 		verify:    num(m.verify, 300),
 		hold_time: num(m.hold_time, 3600),
+		lock_hold: num(m.lock_hold, 86400),
 		peers:     (type(m.peer) == 'array') ? m.peer : (m.peer ? [ m.peer ] : [ '255.255.255.255' ])
 	};
 	rev = num(m.rev, 0);
@@ -186,6 +196,7 @@ function announce() {
 	const msg = sprintf('%J', {
 		prefap: PROTO, host: me, rev, clients: client_list(),
 		unifi, deny: unifi ? keys(deny) : [],
+		locks: map(keys(locks), (mac) => [ mac, locks[mac].ap, time() - locks[mac].seen ]),
 		bss: keys(local.bss),
 		sta: map(keys(local.sta), (mac) => [ mac, local.sta[mac].ssid, local.sta[mac].signal ])
 	});
@@ -220,6 +231,17 @@ function receive() {
 		p.deny = {};
 		for (let mac in (type(m.deny) == 'array' ? m.deny : []))
 			p.deny[lc(mac)] = true;
+
+		/* remembered locks of the peer, e.g. after a restart of this AP */
+		if (unifi && p.unifi)
+			for (let l in (type(m.locks) == 'array' ? m.locks : [])) {
+				if (type(l) != 'array' || type(l[1]) != 'string' || type(l[2]) != 'int' || l[2] < 0)
+					continue;
+
+				const mac = lc(l[0]), seen = now - l[2];
+				if (!locks[mac] || locks[mac].seen < seen && locks[mac].ap == l[1])
+					locks[mac] = { ap: l[1], seen };
+			}
 		p.bss = {};
 		p.sta = {};
 
@@ -239,6 +261,15 @@ function peer_online(p, now) {
 	return p && now - p.seen <= 3 * cfg.interval;
 }
 
+/* since when an AP is online, null if it is offline */
+function ap_since(host, now) {
+	if (host == me)
+		return started;
+
+	const p = peers[host];
+	return peer_online(p, now) ? p.since : null;
+}
+
 /*
  * The clients to steer: the configuration, plus the clients locked to an AP
  * in UniFi. Such a client is denied by every AP but the one it is locked
@@ -251,34 +282,70 @@ function update_active(now) {
 	for (let mac, c in clients)
 		active[mac] = { ...c, source: 'config' };
 
-	if (!unifi)
+	if (!unifi) {
+		locks = {};
 		return;
+	}
 
+	let complete = true;
 	const nodes = { [me]: deny };
 	for (let host, p in peers) {
 		if (!peer_online(p, now))
 			continue;
-		if (!p.unifi)
-			return;
+		if (!p.unifi) {
+			complete = false;
+			break;
+		}
 		nodes[host] = p.deny;
 	}
 
-	if (length(nodes) < 2)
-		return;
+	if (complete && length(nodes) >= 2) {
+		const macs = {};
+		for (let host, d in nodes)
+			for (let mac in d)
+				macs[mac] = true;
 
-	const macs = {};
-	for (let host, d in nodes)
-		for (let mac in d)
-			macs[mac] = true;
+		for (let mac in macs) {
+			const allowed = filter(keys(nodes), (host) => !nodes[host][mac]);
 
-	for (let mac in macs) {
-		if (active[mac])
-			continue;
+			if (length(allowed) == 1) {
+				if (locks[mac]?.ap != allowed[0])
+					log('info', '%s is locked to %s in UniFi', label(mac), allowed[0]);
+				locks[mac] = { ap: allowed[0], seen: now };
+			}
+			/* locked to an AP without prefap, or to another one */
+			else if (locks[mac] && (!length(allowed) || nodes[locks[mac].ap]?.[mac])) {
+				log('info', '%s is no longer locked to %s in UniFi', label(mac), locks[mac].ap);
+				delete locks[mac];
+			}
+		}
 
-		const allowed = filter(keys(nodes), (host) => !nodes[host][mac]);
-		if (length(allowed) == 1)
-			active[mac] = { name: '', label: label(mac), ap: allowed[0], source: 'unifi' };
+		/* no lock2ap entries anymore: removed in UniFi, unless the AP
+		 * was offline after the lock was seen last */
+		for (let mac, l in locks) {
+			if (macs[mac])
+				continue;
+
+			const since = ap_since(l.ap, now);
+			if (since != null && since <= l.seen) {
+				log('info', '%s is no longer locked to %s in UniFi', label(mac), l.ap);
+				delete locks[mac];
+			}
+		}
 	}
+
+	for (let mac, l in locks) {
+		const since = ap_since(l.ap, now);
+		if (since != null && l.seen < since && now - since > cfg.lock_hold) {
+			log('info', 'forgetting the lock of %s to %s', label(mac), l.ap);
+			delete locks[mac];
+		}
+	}
+
+	for (let mac, l in locks)
+		if (!active[mac])
+			active[mac] = { name: '', label: label(mac), ap: l.ap,
+					source: l.seen == now ? 'unifi' : 'unifi-remembered' };
 }
 
 function kick(mac, s, now) {

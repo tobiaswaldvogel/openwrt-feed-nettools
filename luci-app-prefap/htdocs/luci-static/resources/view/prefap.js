@@ -37,6 +37,12 @@ function client_name(name, mac) {
 	return name || hostnames[String(mac ?? '').toLowerCase()] || '';
 }
 
+const SOURCES = {
+	config:             _('Clients list'),
+	unifi:              _('UniFi "Lock to AP"'),
+	'unifi-remembered': _('UniFi "Lock to AP" (remembered, its AP was offline)')
+};
+
 function duration(s) {
 	if (s == null)
 		return '-';
@@ -79,7 +85,7 @@ function render_status(st) {
 		E('td', { 'class': 'td' }, client_name(c.name, c.mac) || '-'),
 		E('td', { 'class': 'td' }, c.mac),
 		E('td', { 'class': 'td' }, c.ap),
-		E('td', { 'class': 'td' }, c.source == 'unifi' ? _('UniFi "Lock to AP"') : _('Clients list')),
+		E('td', { 'class': 'td' }, SOURCES[c.source] ?? c.source),
 		E('td', { 'class': 'td' }, c.at ? '%s%s'.format(c.at, c.ssid ? ' (%s)'.format(c.ssid) : '') : '-'),
 		E('td', { 'class': 'td' }, c.signal != null ? '%d dBm'.format(c.signal) : '-'),
 		E('td', { 'class': 'td' }, (STATES[c.state] ?? c.state) +
