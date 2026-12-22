@@ -1,0 +1,17 @@
+#!/bin/sh
+# Open the announcement port of prefap from the zone wan (the uplink of an
+# access point), once. Adjust the rule if the APs reach each other elsewhere.
+
+uci -q get firewall.prefap >/dev/null && exit 0
+uci -q show firewall | grep -q "\.name='wan'$" || exit 0
+
+uci -q batch <<-EOT
+	set firewall.prefap=rule
+	set firewall.prefap.name='prefap'
+	set firewall.prefap.src='wan'
+	set firewall.prefap.proto='udp'
+	set firewall.prefap.dest_port='5248'
+	set firewall.prefap.target='ACCEPT'
+	commit firewall
+EOT
+exit 0
