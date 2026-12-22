@@ -30,9 +30,14 @@
  * APs no longer deny its clients, and it may take a while after it is back
  * until they get the deny entries again. So the locks are remembered: a
  * lock that disappears while its AP is offline, or before it came back, is
- * kept, for at most lock_hold seconds after the AP is back. A lock that
- * disappears while its AP was online all the time was removed in UniFi.
- * The APs pass their remembered locks on to each other.
+ * kept. The same holds after a restart of a denying AP: it comes back
+ * without its deny entries until the controller sends them again. So a
+ * lock that disappears counts as removed in UniFi only if all APs were
+ * online since before it was seen last; otherwise it is kept, for at most
+ * lock_hold seconds after the last AP came back.
+ * The APs pass their remembered locks on to each other. An AP does not
+ * take back a lock it dropped itself, else the APs would hand a dropped
+ * lock back and forth.
  */
 
 import * as socket from 'socket';
@@ -49,6 +54,7 @@ let active = {};     // mac -> { name, label, ap, source }, with the UniFi locks
 let unifi = false;   // use the lock2ap entries of unifi
 let deny = {};       // mac -> true, lock2ap entries of this AP
 let locks = {};      // mac -> { ap, seen }, UniFi locks, remembered
+let dropped = {};    // mac -> time a remembered lock was dropped
 let hostnames = {};  // mac -> host name of the static DHCP leases
 let rev = 0;
 let me = '';
@@ -243,6 +249,8 @@ function receive() {
 					continue;
 
 				const mac = lc(l[0]), seen = now - l[2];
+				if (dropped[mac] != null && seen <= dropped[mac])
+					continue;
 				if (!locks[mac] || locks[mac].seen < seen && locks[mac].ap == l[1])
 					locks[mac] = { ap: l[1], seen };
 			}
@@ -274,6 +282,21 @@ function ap_since(host, now) {
 	return peer_online(p, now) ? p.since : null;
 }
 
+/* since when all online APs are online, i.e. when the last one came back */
+function all_since(now) {
+	let latest = started;
+	for (let host, p in peers)
+		if (peer_online(p, now) && p.since > latest)
+			latest = p.since;
+	return latest;
+}
+
+function drop_lock(mac, now, fmt) {
+	log('info', fmt, label(mac), locks[mac].ap);
+	delete locks[mac];
+	dropped[mac] = now;
+}
+
 /*
  * The clients to steer: the configuration, plus the clients locked to an AP
  * in UniFi. Such a client is denied by every AP but the one it is locked
@@ -288,8 +311,11 @@ function update_active(now) {
 
 	if (!unifi) {
 		locks = {};
+		dropped = {};
 		return;
 	}
+
+	const latest = all_since(now);
 
 	let complete = true;
 	const nodes = { [me]: deny };
@@ -316,35 +342,28 @@ function update_active(now) {
 				if (locks[mac]?.ap != allowed[0])
 					log('info', '%s is locked to %s in UniFi', label(mac), allowed[0]);
 				locks[mac] = { ap: allowed[0], seen: now };
+				delete dropped[mac];
 			}
 			/* locked to an AP without prefap, or to another one */
-			else if (locks[mac] && (!length(allowed) || nodes[locks[mac].ap]?.[mac])) {
-				log('info', '%s is no longer locked to %s in UniFi', label(mac), locks[mac].ap);
-				delete locks[mac];
-			}
+			else if (locks[mac] && (!length(allowed) || nodes[locks[mac].ap]?.[mac]))
+				drop_lock(mac, now, '%s is no longer locked to %s in UniFi');
 		}
 
-		/* no lock2ap entries anymore: removed in UniFi, unless the AP
-		 * was offline after the lock was seen last */
-		for (let mac, l in locks) {
-			if (macs[mac])
-				continue;
-
-			const since = ap_since(l.ap, now);
-			if (since != null && since <= l.seen) {
-				log('info', '%s is no longer locked to %s in UniFi', label(mac), l.ap);
-				delete locks[mac];
-			}
-		}
+		/* no lock2ap entries anymore: removed in UniFi, unless an AP
+		 * (its own or a denying one) came back after the lock was seen
+		 * last */
+		for (let mac, l in locks)
+			if (!macs[mac] && nodes[l.ap] && latest <= l.seen)
+				drop_lock(mac, now, '%s is no longer locked to %s in UniFi');
 	}
 
-	for (let mac, l in locks) {
-		const since = ap_since(l.ap, now);
-		if (since != null && l.seen < since && now - since > cfg.lock_hold) {
-			log('info', 'forgetting the lock of %s to %s', label(mac), l.ap);
-			delete locks[mac];
-		}
-	}
+	for (let mac, l in locks)
+		if (ap_since(l.ap, now) != null && l.seen < latest && now - latest > cfg.lock_hold)
+			drop_lock(mac, now, 'forgetting the lock of %s to %s');
+
+	for (let mac, t in dropped)
+		if (now - t > cfg.lock_hold)
+			delete dropped[mac];
 
 	for (let mac, l in locks)
 		if (!active[mac])
