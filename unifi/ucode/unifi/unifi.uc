@@ -96,6 +96,30 @@ function mac_table_has(table, mac) {
 	return false;
 }
 
+// First sighting (monotonic seconds) of each MAC in the port_table, keyed by
+// port and MAC. Entries which are gone from the port are dropped.
+let mac_first_seen = {};
+
+// The controller derives the start of a wired client's session from 'uptime'.
+// Without it every inform starts a new session, and the client ends up on the
+// gateway, which reports it as well, instead of on the port of this device.
+function set_mac_uptimes(port_table) {
+	const now = clock(true)[0];
+	let seen = {};
+
+	for (let port in port_table) {
+		for (let entry in port.mac_table) {
+			const key = port.port_idx + ' ' + lc(entry.mac);
+
+			seen[key] = mac_first_seen[key] ?? now;
+			entry.age ??= 0;
+			entry.uptime ??= now - seen[key];
+		}
+	}
+
+	mac_first_seen = seen;
+}
+
 /* ---------------------------------------------------------------------- */
 /* UCI / config handling                                                  */
 /* ---------------------------------------------------------------------- */
@@ -572,6 +596,8 @@ function get_inform_obj() {
 				}
 			}
 		}
+
+		set_mac_uptimes(data.port_table);
 
 		const uplink = filter(data.port_table, p => p.is_uplink)[0];
 		if (uplink) {
