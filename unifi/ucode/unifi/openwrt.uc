@@ -1431,6 +1431,11 @@ function get_wireless_data(API, cfg, all_devices, with_scan) {
 
 			let vap = {
 				name: ifname,
+				// Tells the controller that this MAC belongs to the AP.
+				// Otherwise it shows up as a wired client when a switch
+				// learns it, e.g. from the broadcasts of usteer. Read from
+				// sysfs, as ubus may report a wrong MAC (see init()).
+				bssid: lc(trim(readfile('/sys/class/net/' + ifname + '/address') ?? '')),
 				essid: iface.config.ssid,
 				id: id,
 				channel: op_channel,
